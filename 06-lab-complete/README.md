@@ -89,7 +89,7 @@ cp .env.example .env
 AGENT_API_KEY=dev-key uvicorn app.main:app --reload
 
 # Chạy cả agent + redis
-docker compose up --build
+AGENT_API_KEY=dev-key docker compose up --build
 
 curl http://localhost:8000/health
 curl -X POST http://localhost:8000/ask \
@@ -116,16 +116,7 @@ python check_production_ready.py --public-url https://your-app.railway.app   # t
 
 ## Deploy
 
-**Railway**
-
-```bash
-npm i -g @railway/cli
-railway login
-railway init
-railway variables set AGENT_API_KEY=your-secret-key
-railway up
-railway domain        # nhận public URL
-```
+**Railway:** xem [DEPLOYMENT.md](../DEPLOYMENT.md) để cấu hình Redis, deploy đúng thư mục và kiểm tra các endpoint.
 
 **Render:** push repo lên GitHub → Render Dashboard → New → Blueprint → chọn repo (Render đọc `render.yaml`) → điền secret → Deploy.
 
