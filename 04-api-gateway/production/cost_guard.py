@@ -1,17 +1,13 @@
-"""
-Cost Guard — Bảo Vệ Budget LLM
-
-Mục tiêu: Tránh bill bất ngờ từ LLM API.
-- Đếm tokens đã dùng mỗi ngày
-- Cảnh báo khi gần hết budget
-- Block khi vượt budget
-
-Trong production: lưu trong Redis/DB, không phải in-memory.
-"""
+"""Daily usage for the demo and a shared monthly budget in Redis."""
+import os
 import time
 import logging
 from dataclasses import dataclass, field
+from datetime import datetime, timedelta, timezone
+from decimal import ROUND_CEILING, Decimal
+
 from fastapi import HTTPException
+from redis import Redis
 
 logger = logging.getLogger(__name__)
 
@@ -19,6 +15,50 @@ logger = logging.getLogger(__name__)
 # Giá token (tham khảo, thay đổi theo model)
 PRICE_PER_1K_INPUT_TOKENS = 0.00015   # GPT-4o-mini: $0.15/1M input
 PRICE_PER_1K_OUTPUT_TOKENS = 0.0006   # GPT-4o-mini: $0.60/1M output
+
+NANODOLLARS_PER_USD = 1_000_000_000
+MONTHLY_BUDGET_NANODOLLARS = 10 * NANODOLLARS_PER_USD
+monthly_budget_redis = Redis.from_url(
+    os.getenv("REDIS_URL", "redis://127.0.0.1:6379/0"),
+    socket_connect_timeout=1,
+    socket_timeout=1,
+)
+
+# One Redis operation prevents concurrent requests from spending the same balance.
+debit_monthly_budget = monthly_budget_redis.register_script("""
+local spent = tonumber(redis.call('GET', KEYS[1]) or '0')
+local estimate = tonumber(ARGV[1])
+if spent + estimate > tonumber(ARGV[2]) then
+    return 0
+end
+redis.call('SET', KEYS[1], spent + estimate, 'EXAT', ARGV[3])
+return 1
+""")
+
+
+def estimate_cost_usd(input_tokens: int, output_tokens: int) -> Decimal:
+    input_cost = input_tokens * Decimal(str(PRICE_PER_1K_INPUT_TOKENS))
+    output_cost = output_tokens * Decimal(str(PRICE_PER_1K_OUTPUT_TOKENS))
+    return (input_cost + output_cost) / 1000
+
+
+def check_budget(user_id: str, estimated_cost: float | Decimal) -> bool:
+    """Debit the estimate if the user has enough budget in the current UTC month."""
+    cost = Decimal(str(estimated_cost))
+    if not cost.is_finite() or cost < 0:
+        raise ValueError("Estimated cost must be finite and non-negative")
+    if cost > 10:
+        return False
+    nanodollars = int((cost * NANODOLLARS_PER_USD).to_integral_value(rounding=ROUND_CEILING))
+
+    now = datetime.now(timezone.utc)
+    month_start = now.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+    next_month = (month_start + timedelta(days=32)).replace(day=1)
+    key = f"part4:budget:{user_id}:{month_start:%Y-%m}"
+    return bool(debit_monthly_budget(
+        keys=[key],
+        args=[nanodollars, MONTHLY_BUDGET_NANODOLLARS, int(next_month.timestamp())],
+    ))
 
 
 @dataclass

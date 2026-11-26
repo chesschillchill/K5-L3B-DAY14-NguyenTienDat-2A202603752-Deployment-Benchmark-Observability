@@ -15,7 +15,13 @@
 
 ### Exercise 1.2
 
-App chạy được, nhưng không production-ready vì các anti-pattern ở Exercise 1.1.
+```text
+$ curl -i -X POST 'http://127.0.0.1:18001/ask?question=Hello'
+HTTP/1.1 200 OK
+{"answer":"Tôi là AI agent được deploy lên cloud. Câu hỏi của bạn đã được nhận."}
+```
+
+Bản develop nhận tham số `question` qua query. Các hạn chế khi chạy production được phân tích ở Exercise 1.1.
 
 ### Exercise 1.3
 
@@ -33,15 +39,23 @@ App chạy được, nhưng không production-ready vì các anti-pattern ở Ex
 
 ### Exercise 2.1
 
-1. Base image: python3:11
+1. Base image là `python:3.11`.
 2. Working directory: `/app`
 3. COPY requirements.txt để tận dụng cache layer
-4. `CMD` và `ENTRYPOINT` đều định nghĩ lệnh chạy khi container khởi động. Nhưng `CMD` có thể bị ghi đè, `ENTRYPOINT` thì không
+4. `CMD` cung cấp lệnh mặc định hoặc tham số mặc định cho `ENTRYPOINT`. Tham số sau tên image trong `docker run` thay thế `CMD`. Dùng `docker run --entrypoint ...` để đổi chương trình khởi động.
 
 ### Exercise 2.2
 
 - Disk usage: 1.67 GB
 - Content size: 426 MB
+
+Gọi trực tiếp container `my-agent:develop` qua cổng host 18002.
+
+```text
+$ curl -i -X POST 'http://127.0.0.1:18002/ask?question=What%20is%20Docker%3F'
+HTTP/1.1 200 OK
+{"answer":"Container là cách đóng gói app để chạy ở mọi nơi. Build once, run anywhere!"}
+```
 
 ### Exercise 2.3 — Multi-stage build
 
@@ -262,4 +276,5 @@ Kiểm tra hợp đồng local: thiếu hoặc sai API key trả `401`. JSON h�
 - Đối soát Part 3: AI kiểm tra các tiêu chí trong rubric và CP6, đối chiếu cấu hình Railway/Render trong repo rồi bổ sung phần mô tả pipeline Cloud Run từ hai file mẫu.
 - Part 5: học viên yêu cầu lên kế hoạch và thực hiện Exercise 5.1–5.5. AI cập nhật xử lý shutdown, session Redis và Nginx, chạy script có sẵn và kiểm chứng riêng trường hợp dừng một replica hoặc Redis.
 - Kiểm tra lại Part 6: AI đối chiếu code với commit deploy, chạy đủ bộ chấm Docker, thử các input lỗi và xác minh bốn request CP6 qua Render.
+- Bổ sung 1.2 và 2.2: AI chạy app develop và container develop trên các cổng local riêng, ghi response thực tế của `/ask` và sửa phần giải thích Dockerfile ở 2.1.
 - Phần tự sửa và tự kiểm tra của học viên: bổ sung sau khi tự chạy lại và đối chiếu với mã nguồn.

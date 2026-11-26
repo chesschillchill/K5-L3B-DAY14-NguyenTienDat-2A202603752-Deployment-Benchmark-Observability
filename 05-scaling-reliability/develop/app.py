@@ -18,6 +18,7 @@ Simulate shutdown:
     kill -SIGTERM <pid>
     # Xem agent log graceful shutdown message
 """
+import asyncio
 import os
 import time
 import signal
@@ -45,25 +46,16 @@ async def lifespan(app: FastAPI):
     # ── Startup ──
     logger.info("Agent starting up...")
     logger.info("Loading model and checking dependencies...")
-    time.sleep(0.2)  # simulate startup time
+    await asyncio.sleep(0.2)  # simulate startup time
     _is_ready = True
     logger.info("✅ Agent is ready!")
 
-    yield
-
-    # ── Shutdown ──
-    _is_ready = False
-    logger.info("🔄 Graceful shutdown initiated...")
-
-    # Chờ request đang xử lý hoàn thành (tối đa 30 giây)
-    timeout = 30
-    elapsed = 0
-    while _in_flight_requests > 0 and elapsed < timeout:
-        logger.info(f"Waiting for {_in_flight_requests} in-flight requests...")
-        time.sleep(1)
-        elapsed += 1
-
-    logger.info("✅ Shutdown complete")
+    try:
+        yield
+    finally:
+        # Uvicorn drains connections and requests before lifespan shutdown.
+        _is_ready = False
+        logger.info("✅ Shutdown complete")
 
 
 app = FastAPI(title="Agent — Health Check Demo", lifespan=lifespan)
@@ -71,8 +63,10 @@ app = FastAPI(title="Agent — Health Check Demo", lifespan=lifespan)
 
 @app.middleware("http")
 async def track_requests(request, call_next):
-    """Theo dõi số request đang xử lý."""
+    """Theo dõi số request /ask đang xử lý."""
     global _in_flight_requests
+    if request.url.path != "/ask":
+        return await call_next(request)
     _in_flight_requests += 1
     try:
         response = await call_next(request)
@@ -91,7 +85,7 @@ def root():
 
 
 @app.post("/ask")
-async def ask_agent(question: str):
+def ask_agent(question: str):
     if not _is_ready:
         raise HTTPException(503, "Agent not ready")
     return {"answer": ask(question)}

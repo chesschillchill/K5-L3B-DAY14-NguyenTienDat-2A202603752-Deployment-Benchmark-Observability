@@ -58,6 +58,9 @@ for i, question in enumerate(questions, 1):
         session_id = result["session_id"]
         print(f"\nSession ID: {session_id}\n")
 
+    assert result["session_id"] == session_id
+    assert result["storage"] == "redis"
+    assert result["turn"] == i
     instance = result.get("served_by", "unknown")
     instances_seen.add(instance)
 
@@ -75,8 +78,12 @@ print(f"✅ All requests served despite different instances!" if len(instances_s
 # Verify history is intact
 print("\n--- Conversation History ---")
 history = get(f"/chat/{session_id}/history")
+messages = history["messages"]
+assert history["count"] == len(messages) == 2 * len(questions)
+assert [message["role"] for message in messages] == ["user", "assistant"] * len(questions)
+assert [message["content"] for message in messages[::2]] == questions
 print(f"Total messages: {history['count']}")
-for msg in history["messages"]:
+for msg in messages:
     print(f"  [{msg['role']}]: {msg['content'][:60]}...")
 
 print("\n✅ Session history preserved across all instances via Redis!")

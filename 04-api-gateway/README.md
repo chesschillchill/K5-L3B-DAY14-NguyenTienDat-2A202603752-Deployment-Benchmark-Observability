@@ -42,16 +42,19 @@ production/
 ├── app.py              # Full security stack
 ├── auth.py             # JWT token logic
 ├── rate_limiter.py     # In-memory rate limiter
-├── cost_guard.py       # Token budget và spending alerts
+├── cost_guard.py       # Giới hạn tháng trong Redis và thống kê theo ngày
 ├── test_advanced.py    # Test suite
 └── requirements.txt
 ```
 
 ### Chạy thử
+
+Bản production cần Redis. Nếu chưa có Redis local, chạy `docker run --rm -d --name day14-part4-redis -p 127.0.0.1:6379:6379 redis:7-alpine`.
+
 ```bash
 cd production
 pip install -r requirements.txt
-python app.py
+REDIS_URL=redis://127.0.0.1:6379/0 python app.py
 
 # Lấy JWT token
 curl -X POST http://localhost:8000/auth/token \

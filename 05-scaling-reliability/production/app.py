@@ -25,25 +25,21 @@ from datetime import datetime, timezone
 from contextlib import asynccontextmanager
 
 
-from fastapi import FastAPI, HTTPException, Header
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel
+from redis import Redis
+from redis.exceptions import RedisError
 import uvicorn
 from utils.mock_llm import ask
 
-# ── Redis (optional — fallback to in-memory dict nếu không có Redis)
-try:
-    import redis
-    REDIS_URL = os.getenv("REDIS_URL", "redis://localhost:6379/0")
-    _redis = redis.from_url(REDIS_URL, decode_responses=True)
-    _redis.ping()
-    USE_REDIS = True
-    print("✅ Connected to Redis")
-except Exception:
-    USE_REDIS = False
-    _memory_store: dict = {}
-    print("⚠️  Redis not available — using in-memory store (not scalable!)")
-
+redis_client = Redis.from_url(
+    os.getenv("REDIS_URL", "redis://localhost:6379/0"),
+    decode_responses=True,
+    socket_connect_timeout=1,
+    socket_timeout=1,
+)
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
@@ -56,46 +52,42 @@ INSTANCE_ID = os.getenv("INSTANCE_ID", f"instance-{uuid.uuid4().hex[:6]}")
 # Session Storage (Redis-backed, Stateless-compatible)
 # ──────────────────────────────────────────────────────────
 
-def save_session(session_id: str, data: dict, ttl_seconds: int = 3600):
-    """Lưu session vào Redis với TTL."""
-    serialized = json.dumps(data)
-    if USE_REDIS:
-        _redis.setex(f"session:{session_id}", ttl_seconds, serialized)
-    else:
-        _memory_store[f"session:{session_id}"] = data
-
-
 def load_session(session_id: str) -> dict:
-    """Load session từ Redis."""
-    if USE_REDIS:
-        data = _redis.get(f"session:{session_id}")
-        return json.loads(data) if data else {}
-    return _memory_store.get(f"session:{session_id}", {})
+    data = redis_client.get(f"session:{session_id}")
+    return json.loads(data) if data else {}
 
 
-def append_to_history(session_id: str, role: str, content: str):
-    """Thêm message vào conversation history."""
-    session = load_session(session_id)
-    history = session.get("history", [])
-    history.append({
-        "role": role,
-        "content": content,
-        "timestamp": datetime.now(timezone.utc).isoformat(),
-    })
-    # Giữ tối đa 20 messages (10 turns)
-    if len(history) > 20:
-        history = history[-20:]
-    session["history"] = history
-    save_session(session_id, session)
-    return history
+def append_turn(session_id: str, question: str, answer: str) -> int:
+    """Save one complete turn atomically, including concurrent updates."""
+    key = f"session:{session_id}"
+    timestamp = datetime.now(timezone.utc).isoformat()
+    messages = [
+        {"role": "user", "content": question, "timestamp": timestamp},
+        {"role": "assistant", "content": answer, "timestamp": timestamp},
+    ]
+
+    def update_session(pipe):
+        data = pipe.get(key)
+        session = json.loads(data) if data else {}
+        history = session.get("history", [])
+        previous_turns = session.get("turn", sum(message["role"] == "user" for message in history))
+        turn = previous_turns + 1
+        session.update(history=(history + messages)[-20:], turn=turn)
+        pipe.multi()
+        pipe.setex(key, 3600, json.dumps(session))
+        return turn
+
+    return redis_client.transaction(update_session, key, value_from_callable=True)
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    logger.info(f"Starting instance {INSTANCE_ID}")
-    logger.info(f"Storage: {'Redis ✅' if USE_REDIS else 'In-memory ⚠️'}")
-    yield
-    logger.info(f"Instance {INSTANCE_ID} shutting down")
+    logger.info("Starting instance %s with Redis session storage", INSTANCE_ID)
+    try:
+        yield
+    finally:
+        redis_client.close()
+        logger.info("Instance %s shutting down", INSTANCE_ID)
 
 
 app = FastAPI(
@@ -125,35 +117,25 @@ class ChatRequest(BaseModel):
 # Endpoints
 # ──────────────────────────────────────────────────────────
 
+@app.exception_handler(RedisError)
+async def redis_unavailable(_: Request, __: RedisError):
+    return JSONResponse(status_code=503, content={"detail": "Redis not available"})
+
+
 @app.post("/chat")
-async def chat(body: ChatRequest):
-    """
-    Multi-turn conversation với session management.
-
-    Gửi session_id trong các request tiếp theo để tiếp tục cuộc trò chuyện.
-    Agent có thể chạy trên bất kỳ instance nào — state trong Redis.
-    """
-    # Tạo hoặc dùng session hiện có
+def chat(body: ChatRequest):
+    """Continue a session using history shared by every replica."""
     session_id = body.session_id or str(uuid.uuid4())
-
-    # Thêm câu hỏi vào history
-    append_to_history(session_id, "user", body.question)
-
-    # Gọi LLM với context (trong mock, ta chỉ dùng câu hỏi hiện tại)
-    session = load_session(session_id)
-    history = session.get("history", [])
+    redis_client.ping()
     answer = ask(body.question)
-
-    # Lưu response vào history
-    append_to_history(session_id, "assistant", answer)
-
+    turn = append_turn(session_id, body.question, answer)
     return {
         "session_id": session_id,
         "question": body.question,
         "answer": answer,
-        "turn": len([m for m in history if m["role"] == "user"]) + 1,
-        "served_by": INSTANCE_ID,  # ← thấy rõ bất kỳ instance nào cũng serve được
-        "storage": "redis" if USE_REDIS else "in-memory",
+        "turn": turn,
+        "served_by": INSTANCE_ID,
+        "storage": "redis",
     }
 
 
@@ -173,10 +155,7 @@ def get_history(session_id: str):
 @app.delete("/chat/{session_id}")
 def delete_session(session_id: str):
     """Xóa session (user logout)."""
-    if USE_REDIS:
-        _redis.delete(f"session:{session_id}")
-    else:
-        _memory_store.pop(f"session:{session_id}", None)
+    redis_client.delete(f"session:{session_id}")
     return {"deleted": session_id}
 
 
@@ -186,32 +165,23 @@ def delete_session(session_id: str):
 
 @app.get("/health")
 def health():
-    redis_ok = False
-    if USE_REDIS:
-        try:
-            _redis.ping()
-            redis_ok = True
-        except Exception:
-            redis_ok = False
-
-    status = "ok" if (not USE_REDIS or redis_ok) else "degraded"
+    try:
+        redis_ok = bool(redis_client.ping())
+    except RedisError:
+        redis_ok = False
 
     return {
-        "status": status,
+        "status": "ok" if redis_ok else "degraded",
         "instance_id": INSTANCE_ID,
         "uptime_seconds": round(time.time() - START_TIME, 1),
-        "storage": "redis" if USE_REDIS else "in-memory",
-        "redis_connected": redis_ok if USE_REDIS else "N/A",
+        "storage": "redis",
+        "redis_connected": redis_ok,
     }
 
 
 @app.get("/ready")
 def ready():
-    if USE_REDIS:
-        try:
-            _redis.ping()
-        except Exception:
-            raise HTTPException(503, "Redis not available")
+    redis_client.ping()
     return {"ready": True, "instance": INSTANCE_ID}
 
 

@@ -5,7 +5,7 @@ Kết hợp:
   ✅ JWT Authentication
   ✅ Role-based access (user / admin)
   ✅ Rate limiting (sliding window)
-  ✅ Cost guard (daily budget)
+  ✅ Cost guard (daily usage and Redis monthly budget)
   ✅ Input validation
   ✅ Security headers
 
@@ -31,26 +31,34 @@ from contextlib import asynccontextmanager
 
 
 from fastapi import FastAPI, Depends, HTTPException, Request, Response
+from fastapi.concurrency import run_in_threadpool
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
+from redis.exceptions import RedisError
 import uvicorn
 
 from auth import verify_token, authenticate_user, create_token
 from rate_limiter import rate_limiter_user, rate_limiter_admin
-from cost_guard import cost_guard
-from utils.mock_llm import ask
+from cost_guard import check_budget, cost_guard, estimate_cost_usd, monthly_budget_redis
+from utils.mock_llm import MOCK_RESPONSES, ask
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
 
 START_TIME = time.time()
+MAX_MOCK_OUTPUT_TOKENS = 2 * max(
+    len(response.split()) for responses in MOCK_RESPONSES.values() for response in responses
+)
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     logger.info("Security layer initialized")
-    yield
-    logger.info("Shutdown")
+    try:
+        yield
+    finally:
+        monthly_budget_redis.close()
+        logger.info("Shutdown")
 
 
 app = FastAPI(
@@ -143,12 +151,20 @@ async def ask_agent(
 
     # ✅ Cost check trước khi gọi LLM
     cost_guard.check_budget(username)
+    input_tokens = len(body.question.split()) * 2
+    estimated_cost = estimate_cost_usd(input_tokens, MAX_MOCK_OUTPUT_TOKENS)
+    try:
+        within_budget = await run_in_threadpool(check_budget, username, estimated_cost)
+    except RedisError as exc:
+        logger.error("Monthly budget storage unavailable")
+        raise HTTPException(503, "Monthly budget storage unavailable") from exc
+    if not within_budget:
+        raise HTTPException(402, "Monthly budget exceeded (10 USD per user)")
 
     # Gọi LLM (mock)
     response_text = ask(body.question)
 
     # ✅ Ghi nhận usage (mock token count)
-    input_tokens = len(body.question.split()) * 2
     output_tokens = len(response_text.split()) * 2
     usage = cost_guard.record_usage(username, input_tokens, output_tokens)
 
