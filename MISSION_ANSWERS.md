@@ -277,4 +277,5 @@ Kiểm tra hợp đồng local: thiếu hoặc sai API key trả `401`. JSON h�
 - Part 5: học viên yêu cầu lên kế hoạch và thực hiện Exercise 5.1–5.5. AI cập nhật xử lý shutdown, session Redis và Nginx, chạy script có sẵn và kiểm chứng riêng trường hợp dừng một replica hoặc Redis.
 - Kiểm tra lại Part 6: AI đối chiếu code với commit deploy, chạy đủ bộ chấm Docker, thử các input lỗi và xác minh bốn request CP6 qua Render.
 - Bổ sung 1.2 và 2.2: AI chạy app develop và container develop trên các cổng local riêng, ghi response thực tế của `/ask` và sửa phần giải thích Dockerfile ở 2.1.
+- Part 7: AI thêm histogram độ dài câu hỏi, chạy baseline và quality gate, bổ sung hai mục knowledge base dựa trên eval, chạy Locust và đối chiếu metrics, alert, trace với dữ liệu thật. [Báo cáo Part 7](BENCHMARK_REPORT.md)
 - Phần tự sửa và tự kiểm tra của học viên: bổ sung sau khi tự chạy lại và đối chiếu với mã nguồn.
